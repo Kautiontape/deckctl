@@ -24,6 +24,8 @@ import dbus.mainloop.glib
 from gi.repository import GLib
 from PIL import Image
 
+from ..http_util import describe_error, loggable_url, make_request
+
 log = logging.getLogger(__name__)
 
 PLAYER_PREFIX = "org.mpris.MediaPlayer2."
@@ -172,14 +174,16 @@ class MprisService:
             if parsed.scheme == "file":
                 img = Image.open(parsed.path).convert("RGBA")
             elif parsed.scheme in ("http", "https"):
-                with urlopen(url, timeout=3) as resp:
+                with urlopen(make_request(url), timeout=3) as resp:
                     data = resp.read()
                 img = Image.open(BytesIO(data)).convert("RGBA")
             else:
                 log.warning("mpris: unsupported art scheme %r", parsed.scheme)
                 return None
-        except Exception:
-            log.exception("mpris: art fetch failed for %s", url)
+        except Exception as e:
+            # Art URLs carry Subsonic credentials in the query string, and a
+            # traceback can quote the URL, so log neither.
+            log.error("mpris: art fetch failed for %s: %s", loggable_url(url), describe_error(e))
             return None
         self._art.put(url, img)
         return img

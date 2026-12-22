@@ -7,10 +7,11 @@ import logging
 import threading
 from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 from PIL.Image import Image
 
+from ..http_util import make_request
 from ..render import render_key
 from . import WidgetDeps, register
 
@@ -118,8 +119,7 @@ class WeatherWidget:
         }
         url = "https://api.open-meteo.com/v1/forecast?" + urlencode(params)
         try:
-            req = Request(url, headers={"User-Agent": "deckctl/0.0"})
-            with urlopen(req, timeout=8) as resp:
+            with urlopen(make_request(url), timeout=8) as resp:
                 data = json.loads(resp.read())
         except (URLError, ValueError, TimeoutError):
             log.exception("weather: fetch failed")
