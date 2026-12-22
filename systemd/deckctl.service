@@ -3,8 +3,8 @@ Description=Stream Deck daemon (deckctl)
 After=graphical-session.target sound.target
 PartOf=graphical-session.target
 
-# Don't keep the unit alive forever if the deck is unplugged and we can't
-# reconnect. Let udev re-trigger on plug.
+# A missing deck doesn't stop the daemon (it waits for it), so these limits
+# only catch a real crash loop, e.g. a broken config.
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

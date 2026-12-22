@@ -86,6 +86,20 @@ class DeckHandle:
                 log.warning("deck: HID write reports no device — marking disconnected")
             self.connected = False
 
+    def check(self) -> bool:
+        """Notice a disconnect that no write has reported; returns `connected`.
+
+        When a read fails (the kernel resets the deck on resume from
+        suspend, or the hub drops it), the library's reader thread closes
+        the device and exits without telling anyone. Key presses stop, and
+        on a page that isn't redrawing nothing ever writes, so the write
+        path alone would never find out.
+        """
+        if self.connected and not self._deck.is_open():
+            log.warning("deck: reader closed the device — marking disconnected")
+            self.connected = False
+        return self.connected
+
     def set_brightness(self, percent: int) -> None:
         try:
             with self._io_lock:

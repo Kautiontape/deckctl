@@ -38,6 +38,9 @@ log = logging.getLogger("deckctl")
 # press made during the redraw can't act on a page that wasn't on screen yet.
 PAGE_SETTLE_SECONDS = 0.2
 
+# How long the watchdog waits between tries at reopening a missing deck.
+RECONNECT_SECONDS = 3.0
+
 
 class Daemon:
     def __init__(self, config_dir: Path):
@@ -61,9 +64,6 @@ class Daemon:
         self.color_scheme: ColorSchemeService | None = None
         self._stop = threading.Event()
         self._reload_lock = threading.Lock()
-        # 0 = normal shutdown; 1 = abnormal (watchdog set this when it gave
-        # up reconnecting). Lets systemd restart-on-failure see a real fail.
-        self._exit_code = 0
         # Idle-dim state.
         self._last_activity = 0.0
         self._dimmed = False
@@ -124,11 +124,11 @@ class Daemon:
                 "subsonic: no credentials in secrets.env and Feishin storage "
                 "didn't yield any either; star button will be inert",
             )
-        deck = DeckHandle(serial=self.cfg.serial)
-        deck.set_brightness(self.cfg.brightness)
-        deck.set_key_callback(self._on_key)
-        self.deck = deck
-        self._build_active_page()
+        try:
+            self._open_deck()
+        except Exception as e:
+            # Not fatal: the watchdog keeps trying until the deck shows up.
+            log.warning("deck: not available at startup (%s)", e)
 
         signal.signal(signal.SIGHUP, lambda *_: self.reload())
         signal.signal(signal.SIGTERM, lambda *_: self.stop())
@@ -142,9 +142,8 @@ class Daemon:
         )
         self._dimmer_thread.start()
 
-        # Disconnect watchdog: if the deck stops responding (typically a
-        # USB drop on suspend/resume), tries to reconnect a few times then
-        # exits non-zero so a supervisor (systemd) can restart us.
+        # Disconnect watchdog: reopens the deck whenever it goes away (a USB
+        # reset on resume from suspend, a hub dropping out, an unplug).
         self._watchdog_thread = threading.Thread(
             target=self._watchdog_loop, name="deck-watchdog", daemon=True,
         )
@@ -155,44 +154,42 @@ class Daemon:
         self._shutdown()
 
     def _watchdog_loop(self) -> None:
-        """Notice when the deck disconnects and try to bring it back.
+        """Notice when the deck is gone and bring it back.
 
-        Runs at 1Hz. If `deck.connected` is False, attempts up to 3
-        reconnects with 3s delays. On success, restores brightness and
-        redraws the active page. On final failure, signals the daemon
-        to stop with a non-zero exit so a supervisor can restart us.
+        Checks once a second. While there is no usable deck it retries
+        every RECONNECT_SECONDS for as long as it takes: after a resume or
+        a hub glitch the deck can be missing for well over a minute, and
+        exiting instead ran into systemd's start limit, which left the
+        service dead until someone restarted it by hand.
         """
-        import time
         while not self._stop.is_set():
             self._stop.wait(1.0)
             if self._stop.is_set():
                 return
-            if self.deck is None or self.deck.connected:
+            deck = self.deck
+            if deck is not None and deck.check():
                 continue
 
-            log.warning("deck: disconnected, attempting reconnect")
-            recovered = False
-            for attempt in range(1, 4):
-                self._stop.wait(3.0)
+            log.warning("deck: not connected, waiting for it")
+            attempt = 0
+            while not self._stop.is_set():
+                self._stop.wait(RECONNECT_SECONDS)
                 if self._stop.is_set():
                     return
+                attempt += 1
                 try:
-                    self._reconnect_deck()
-                    recovered = True
-                    log.info("deck: reconnected after attempt %d", attempt)
-                    break
-                except Exception:
-                    log.warning("deck: reconnect attempt %d failed", attempt)
-            if recovered:
-                continue
-            log.error("deck: gave up reconnecting after 3 attempts; exiting")
-            # Non-zero exit so systemd restart-on-failure kicks in.
-            self._exit_code = 1
-            self._stop.set()
-            return
+                    self._open_deck()
+                except Exception as e:
+                    # The first few, then about once a minute.
+                    if attempt <= 3 or attempt % 20 == 0:
+                        log.warning("deck: reconnect attempt %d failed: %s", attempt, e)
+                    continue
+                log.info("deck: reconnected after attempt %d", attempt)
+                break
 
-    def _reconnect_deck(self) -> None:
-        """Tear down the dead handle, open a fresh one, redraw."""
+    def _open_deck(self) -> None:
+        """Close any old handle, open a fresh one, draw the default page."""
+        import time
         old = self.deck
         if old is not None:
             try:
@@ -204,8 +201,11 @@ class Daemon:
         deck.set_brightness(self.cfg.brightness)
         deck.set_key_callback(self._on_key)
         self.deck = deck
+        # The deck is at full brightness again, so restart the idle timer.
+        self._dimmed = False
+        self._last_activity = time.monotonic()
         # Rebuild widget deps with the new key_size (in case it differs)
-        # and redraw the current page so the deck shows the right thing.
+        # and draw the page so the deck shows the right thing.
         self._build_active_page()
 
     def _dim_loop(self) -> None:
@@ -256,7 +256,8 @@ class Daemon:
             log.info("reloading config")
             try:
                 self._load_config()
-                self._build_active_page()
+                if self.deck is not None:
+                    self._build_active_page()
             except Exception:
                 log.exception("reload failed")
 
@@ -383,7 +384,7 @@ def main() -> int:
 
     daemon = Daemon(Path(args.config_dir))
     daemon.start()
-    return daemon._exit_code
+    return 0
 
 
 if __name__ == "__main__":
