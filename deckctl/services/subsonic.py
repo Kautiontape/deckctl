@@ -17,10 +17,13 @@ import re
 import subprocess
 import threading
 import time
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
+
+from ..http_util import describe_error, make_request
 
 log = logging.getLogger(__name__)
 
@@ -115,10 +118,12 @@ class SubsonicService:
         suffix = urlencode({**params, "v": API_VERSION, "c": CLIENT_NAME, "f": "json"})
         url = f"{base}/rest/{endpoint}?{cred}&{suffix}"
         try:
-            with urlopen(url, timeout=4) as resp:
+            with urlopen(make_request(url), timeout=4) as resp:
                 data = json.loads(resp.read())
-        except (HTTPError, URLError, ValueError, TimeoutError):
-            log.exception("subsonic: %s failed", endpoint)
+        except (HTTPException, URLError, ValueError, TimeoutError) as e:
+            # No traceback: the URL holds the credential and some of these
+            # exceptions quote it.
+            log.error("subsonic: %s failed: %s", endpoint, describe_error(e))
             return None
         # Check the canonical envelope.
         envelope = data.get("subsonic-response", {})
