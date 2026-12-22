@@ -8,23 +8,35 @@ Activates the lock at the systemd level — `loginctl list-inhibitors` will
 show it. We don't try to share this state with Waybar's per-instance
 Wayland idle inhibitor; the deck button is the source of truth for our
 own inhibitor.
+
+The hold survives a restart or crash of the daemon: a marker file says it is
+on, and `restore` takes it again at startup. The marker is in XDG_RUNTIME_DIR,
+which is emptied at reboot, so a forgotten hold doesn't outlast the boot.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import threading
+from pathlib import Path
 from typing import Callable
 
 log = logging.getLogger(__name__)
 
 
+def _default_marker() -> Path | None:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return Path(runtime) / "deckctl" / "awake" if runtime else None
+
+
 class IdleInhibitService:
     """Owns the inhibit subprocess. Subscribers get notified on toggle."""
 
-    def __init__(self):
+    def __init__(self, marker: Path | None = None):
+        self._marker = marker or _default_marker()
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._subs: list[Callable[[], None]] = []
@@ -62,6 +74,7 @@ class IdleInhibitService:
             else:
                 return  # no change
             new_state = self._proc is not None and self._proc.poll() is None
+            self._remember_locked(new_state)
             subs = list(self._subs)
         log.info("idle_inhibit: %s", "on" if new_state else "off")
         for cb in subs:
@@ -69,6 +82,12 @@ class IdleInhibitService:
                 cb()
             except Exception:
                 log.exception("idle_inhibit: subscriber raised")
+
+    def restore(self) -> None:
+        """Take the hold again if it was on when the last daemon went away."""
+        if self._marker is not None and self._marker.exists():
+            log.info("idle_inhibit: was on before the restart")
+            self.set_inhibited(True)
 
     def toggle(self) -> None:
         self.set_inhibited(not self.is_inhibited())
@@ -87,12 +106,30 @@ class IdleInhibitService:
         return unsubscribe
 
     def shutdown(self) -> None:
-        """Drop the inhibitor when the daemon exits — don't leak it."""
+        """Drop the inhibitor when the daemon exits — don't leak it.
+
+        Leaves the marker, so the next daemon picks the hold up again.
+        """
         with self._lock:
             if self._proc is not None:
                 self._kill_locked()
 
     # ─── internals (caller holds _lock) ───────────────────────────────────
+
+    def _remember_locked(self, on: bool) -> None:
+        # Only called when someone switches the hold. Finding the subprocess
+        # dead must not clear the marker: systemd stops it together with the
+        # daemon, so on a restart that is the normal order of events.
+        if self._marker is None:
+            return
+        try:
+            if on:
+                self._marker.parent.mkdir(parents=True, exist_ok=True)
+                self._marker.touch()
+            else:
+                self._marker.unlink(missing_ok=True)
+        except OSError:
+            log.exception("idle_inhibit: could not save the state")
 
     def _spawn_locked(self) -> None:
         if not self._available:

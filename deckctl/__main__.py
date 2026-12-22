@@ -114,6 +114,7 @@ class Daemon:
             log.exception("swaync init failed; DND widget will be inert")
             self.swaync = None
         self.inhibit = IdleInhibitService()
+        self.inhibit.restore()
         try:
             self.color_scheme = ColorSchemeService()
         except Exception:
