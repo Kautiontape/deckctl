@@ -60,7 +60,7 @@ class WeatherWidget:
         self.unit = "F" if unit.startswith("F") else "C"
         self.refresh_seconds = int(settings.get("refresh_minutes", 15)) * 60
 
-        self._state: tuple[float, int] | None = None  # (temp, wmo_code)
+        self._state: tuple[float, int, bool] | None = None  # (temp, wmo_code, is_day)
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._poll_loop, name="weather", daemon=True,
@@ -79,14 +79,17 @@ class WeatherWidget:
                 font_family=self._deps.font,
                 bg=(20, 20, 20), fg=(180, 180, 180),
             )
-        temp, code = self._state
-        return render_key(
+        temp, code, is_day = self._state
+        image = render_key(
             size=self._deps.key_size,
             icons=self._deps.icons,  # type: ignore[arg-type]
             icon=_WMO_ICON.get(code, "cloud"),
             label=f"{round(temp)}°{self.unit}",
             font_family=self._deps.font,
         )
+        # For the `weather` background.
+        image.info["weather"] = code, is_day
+        return image
 
     # ─── actions ──────────────────────────────────────────────────────────
 
@@ -114,7 +117,7 @@ class WeatherWidget:
         params = {
             "latitude": f"{self.lat}",
             "longitude": f"{self.lon}",
-            "current": "temperature_2m,weather_code",
+            "current": "temperature_2m,weather_code,is_day",
             "temperature_unit": unit,
         }
         url = "https://api.open-meteo.com/v1/forecast?" + urlencode(params)
@@ -129,11 +132,12 @@ class WeatherWidget:
         try:
             temp = float(cur["temperature_2m"])
             code = int(cur["weather_code"])
+            is_day = bool(cur.get("is_day", 1))
         except (KeyError, TypeError, ValueError):
             log.warning("weather: malformed response %r", data)
             return
 
-        new_state = (temp, code)
+        new_state = (temp, code, is_day)
         if new_state == self._state:
             return
         self._state = new_state

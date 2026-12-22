@@ -38,8 +38,10 @@ key = d.deck.images[0].tobytes()
 assert cli("embers") == (0, "embers", "")
 assert d.backdrop.name == "embers"
 assert d.deck.images[0].tobytes() != key  # the key on the deck follows along
-assert cli() == (0, "aurora\n  stars\n* embers\n  none", "")
-assert cli("next") == (0, "none", "")
+code, listed, _ = cli()
+assert code == 0 and "* embers" in listed and "  stars" in listed and listed.endswith("  none")
+choices = d.backdrop.choices()
+assert cli("next") == (0, choices[choices.index("embers") + 1], "")
 assert cli("reset") == (0, "stars", "")
 code, _, err = cli("typo")
 assert code == 1 and "no background named 'typo'; try: aurora" in err

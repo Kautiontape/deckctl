@@ -9,170 +9,74 @@ It is built to cost close to nothing:
 
 - An effect is a short loop. Each key's finished JPEGs are kept, so after the
   first lap a frame is only a USB write.
-- Frames are painted at quarter size and scaled up, which is also what makes
-  them soft.
+- Soft effects are painted at quarter size and scaled up.
+- They're also kept when the page changes, so coming back costs nothing.
 - A key whose picture didn't change isn't sent.
 - With no effect, or while the deck is dimmed, the thread sleeps.
 
-To add an effect, write a function here with `@effect("name")`. It gets a
-`Painter` and `t`, which runs 0 → 1 over one loop, so anything built from whole
-turns of `t` loops without a seam. To add a picture or GIF, drop it in
+The effects are in effects.py. To add a picture or GIF, drop it in
 `~/.config/deckctl/backgrounds/` and use its file name.
+
+Some backgrounds follow what the keys show. Widgets leave notes for them in
+`image.info`: `playing` and `palette` (mpris), `weather` (weather).
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
-import random
 import threading
 import time
-from functools import lru_cache
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable
 
-from PIL import Image, ImageChops, ImageColor, ImageFilter, ImageOps, ImageSequence
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageSequence
 
 from .config import BackgroundConfig
+from .effects import (
+    EFFECTS,
+    KEY_GAP,
+    RIPPLE_FPS,
+    RIPPLE_STEPS,
+    Painter,
+    Scene,
+    dim,
+    rgb,
+    ripple,
+)
+from .render import icon_color
 
 log = logging.getLogger(__name__)
 
-# Space between keys, in key pixels, so shapes cross the gaps in a straight line.
-KEY_GAP = 36
-# Effects paint at 1/SCALE of full size.
-SCALE = 4
 # Cached JPEGs are the main memory cost: about 2 KB × 15 keys × frames.
 MAX_FRAMES = 450
+CACHE_BYTES = 48 * 1024 * 1024
 FILE_FPS = 15
 JPEG_QUALITY = 90
 IMAGE_SUFFIXES = (".gif", ".webp", ".png", ".jpg", ".jpeg")
 
-Color = tuple[int, int, int]
+
+# Whichever effect suits the last weather a `weather` key reported.
+WEATHER = "weather"
+RIPPLE_COLOR = (150, 185, 255)
 
 
-# ─── effects ──────────────────────────────────────────────────────────────
-
-
-@lru_cache(maxsize=256)
-def _glow(rx: int, ry: int, color: Color) -> Image.Image:
-    """A soft blob: `color` in the middle, fading to black at the edge.
-
-    Has one black pixel around it, which `Painter.glow` needs to shift it.
-    """
-    # The gradient is 0 in the middle and only reaches 255 in the corners, so
-    # scale it to end at the sides. The cosine lets the edge fade out with no rim.
-    gradient = Image.radial_gradient("L")
-    side = gradient.getpixel((0, gradient.height // 2))
-    falloff = gradient.point([
-        round(255 * (0.5 + 0.5 * math.cos(math.pi * min(1.0, v / side))))
-        for v in range(256)
-    ])
-    falloff = falloff.resize((max(1, rx * 2), max(1, ry * 2)), Image.Resampling.BILINEAR)
-    falloff = ImageOps.expand(falloff, 1)
-    black = Image.new("L", falloff.size)
-    return Image.merge("RGB", [
-        Image.blend(black, falloff, channel / 255) for channel in color
-    ])
-
-
-class Painter:
-    """A black canvas that light is added to. Positions run 0 → 1 across the deck."""
-
-    def __init__(self, size: tuple[int, int], colors: list[Color]):
-        self.image = Image.new("RGB", size)
-        self.colors = colors
-
-    def color(self, i: int) -> Color:
-        return self.colors[i % len(self.colors)]
-
-    def glow(self, x: float, y: float, rx: float, ry: float | None = None,
-             color: Color = (255, 255, 255), strength: float = 1.0) -> None:
-        """Add a soft blob at (x, y). Radii are in units of the deck's height."""
-        w, h = self.image.size
-        sprite = _glow(round(rx * h), round((ry or rx) * h), color)
-        # Land between pixels. One pixel here is SCALE on the deck, so snapping
-        # to whole ones makes slow movement visibly stutter.
-        left, top = x * w - sprite.width / 2, y * h - sprite.height / 2
-        dx, dy = left % 1, top % 1
-        sprite = sprite.resize(
-            (sprite.width - 1, sprite.height - 1), Image.Resampling.BILINEAR,
-            box=(1 - dx, 1 - dy, sprite.width - dx, sprite.height - dy),
-        )
-        left, top = math.floor(left) + 1, math.floor(top) + 1
-        box = (max(0, left), max(0, top),
-               min(w, left + sprite.width), min(h, top + sprite.height))
-        if box[0] >= box[2] or box[1] >= box[3]:
-            return
-        part = sprite.crop((box[0] - left, box[1] - top, box[2] - left, box[3] - top))
-        part = _dim(part, strength)
-        self.image.paste(ImageChops.add(self.image.crop(box), part), box)
-
-
-def _dim(image: Image.Image, level: float) -> Image.Image:
-    return image.point([min(255, round(v * level)) for v in range(256)] * 3)
-
-
-EffectFn = Callable[[Painter, float], None]
-# name → function, default colors, frames per second
-EFFECTS: dict[str, tuple[EffectFn, list[Color], float]] = {}
-
-
-def effect(name: str, colors: list[str], fps: float = 15):
-    """Register an effect. Things that move need about 15 fps to look smooth;
-    ones that only fade in place get by on 5."""
-    def deco(fn: EffectFn) -> EffectFn:
-        EFFECTS[name] = (fn, [_rgb(c) for c in colors], fps)
-        return fn
-    return deco
-
-
-def _rgb(color: str) -> Color:
-    return ImageColor.getrgb(color)[:3]  # type: ignore[return-value]
-
-
-def _wave(t: float, turns: int = 1, phase: float = 0.0) -> float:
-    """-1 → 1 → -1, `turns` times per loop."""
-    return math.sin(math.tau * (turns * t + phase))
-
-
-@effect("aurora", ["#1fd6a0", "#7a4dff", "#1f8fff", "#d63fa8"])
-def _aurora(p: Painter, t: float) -> None:
-    """Wide ribbons of colour drifting past each other."""
-    for i in range(6):
-        phase = i * 0.37
-        p.glow(
-            x=(i + 0.5) / 6 + 0.16 * _wave(t, 1, phase),
-            y=0.5 + 0.38 * _wave(t, 1 + i % 2, phase * 2),
-            rx=0.6, ry=0.55,
-            color=p.color(i),
-            strength=0.7 + 0.2 * _wave(t, 2, phase),
-        )
-
-
-@effect("stars", ["#ffffff", "#9fc4ff", "#ffd9a0"], fps=5)
-def _stars(p: Painter, t: float) -> None:
-    """A still night sky where each star twinkles at its own pace."""
-    p.glow(0.3, 0.2, 1.1, 0.7, (40, 50, 130), 0.6)
-    p.glow(0.8, 0.9, 1.0, 0.6, (80, 30, 110), 0.6)
-    rng = random.Random(7)
-    for i in range(80):
-        x, y, size = rng.random(), rng.random(), rng.uniform(0.02, 0.05)
-        twinkle = _wave(t, rng.randint(1, 4), rng.random())
-        p.glow(x, y, size, color=p.color(i), strength=0.6 + 0.4 * twinkle)
-
-
-@effect("embers", ["#ff7a1a", "#ff3d1a", "#ffb340"])
-def _embers(p: Painter, t: float) -> None:
-    """Sparks rising off a warm glow along the bottom."""
-    for i in range(4):
-        p.glow((i + 0.5) / 4, 1.05, 0.55, 0.4, (200, 50, 10),
-               0.6 + 0.2 * _wave(t, 2, i * 0.3))
-    rng = random.Random(3)
-    for i in range(34):
-        x, size, start = rng.random(), rng.uniform(0.03, 0.08), rng.random()
-        rise = (t * rng.randint(1, 2) + start) % 1.0
-        sway = 0.02 * _wave(t, rng.randint(2, 4), start)
-        p.glow(x + sway, 1.1 - 1.2 * rise, size, color=p.color(i), strength=1 - rise)
+def weather_effect(weather: tuple[int, bool] | None) -> str:
+    """The effect for a WMO weather code and whether it's day."""
+    if weather is None:
+        return "stars"
+    code, is_day = weather
+    if code <= 1:
+        return "sunny" if is_day else "stars"
+    if code >= 95:
+        return "storm"
+    if 71 <= code <= 77 or code in (85, 86):
+        return "snow"
+    if code >= 51:
+        return "rain"
+    return "clouds"
 
 
 # ─── frames ───────────────────────────────────────────────────────────────
@@ -180,27 +84,43 @@ def _embers(p: Painter, t: float) -> None:
 
 class _EffectFrames:
     def __init__(self, name: str, size: tuple[int, int], cfg: BackgroundConfig):
-        self._fn, default, fps = EFFECTS[name]
-        self._colors = [_rgb(c) for c in cfg.colors] or default
-        self._size = (size[0] // SCALE, size[1] // SCALE)
+        self.name = name
+        self.follows = EFFECTS[name].follows
+        self.scene = Scene()
+        self._effect = EFFECTS[name]
+        self._colors = [rgb(c) for c in cfg.colors]
+        self._size = size
         self._level = cfg.brightness
+        loop = cfg.loop_seconds or self._effect.loop
         # A loop too long for the cache runs at fewer fps, not at a faster pace.
-        self.count = max(1, min(MAX_FRAMES, round((cfg.fps or fps) * cfg.loop_seconds)))
-        self.fps = self.count / cfg.loop_seconds
-        self._painted: dict[int, Image.Image] = {}
+        self.count = max(1, min(MAX_FRAMES, round((cfg.fps or self._effect.fps) * loop)))
+        self.fps = self.count / loop
+        # Only the latest: once every key has its JPEG, pictures aren't needed.
+        self._last: tuple[int, Image.Image] | None = None
 
     def paint(self, i: int) -> Image.Image:
-        if i not in self._painted:
-            painter = Painter(self._size, self._colors)
-            self._fn(painter, i / self.count)
-            self._painted[i] = _dim(painter.image, self._level)
-        return self._painted[i]
+        if self._last is None or self._last[0] != i:
+            colors = self._colors or list(self.scene.palette) or self._effect.colors
+            painter = Painter(self._size, colors, self._effect.scale, self.scene)
+            self._effect.paint(painter, i / self.count)
+            self._last = i, dim(painter.image, self._level)
+        return self._last[1]
+
+    def look(self, scene: Scene) -> bool:
+        """Paint for these keys from now on. True if that changes the picture."""
+        if scene == self.scene:
+            return False
+        self.scene, self._last = scene, None
+        return True
 
 
 class _FileFrames:
     """A picture or animation, cropped to fill the deck, at its own speed."""
 
+    follows = ""
+
     def __init__(self, path: Path, size: tuple[int, int], cfg: BackgroundConfig):
+        self.name = path.name
         half = (size[0] // 2, size[1] // 2)
         self.fps = cfg.fps or FILE_FPS
         self._frames: list[Image.Image] = []
@@ -213,7 +133,7 @@ class _FileFrames:
                 copies = 1 if still else math.ceil(now * self.fps - 1e-6) - len(self._frames)
                 if copies <= 0:
                     continue
-                fitted = _dim(ImageOps.fit(frame.convert("RGB"), half), cfg.brightness)
+                fitted = dim(ImageOps.fit(frame.convert("RGB"), half), cfg.brightness)
                 self._frames += [fitted] * copies
                 if len(self._frames) >= MAX_FRAMES:
                     log.info("background: %s is long; using the first %.0f s",
@@ -248,13 +168,16 @@ class Backdrop:
 
     def __init__(self, deck, cfg: BackgroundConfig, config_dir: Path,
                  paused: Callable[[], bool] = lambda: False,
-                 override: str | None = None):
+                 override: str | None = None,
+                 weather: tuple[int, bool] | None = None):
         self._deck = deck
         self._cfg = cfg
         self._config_dir = config_dir
         self._paused = paused
         # Picked on the deck; beats the page and the config until dropped.
         self.override = override
+        # The last (WMO code, is it day) seen on a key.
+        self.weather = weather
         self._page_background: str | None = None
         w, h = deck.key_size
         self._size = (deck.cols * (w + KEY_GAP) - KEY_GAP,
@@ -266,7 +189,14 @@ class Backdrop:
         self._frames: _EffectFrames | _FileFrames | None = None
         self._i = 0
         self._keys: dict[int, tuple[Image.Image | None, Image.Image | None]] = {}
+        # JPEGs by frame, for each see-through key once it is drawn; a key that
+        # isn't in here is left alone by the animation. They live on the shelf,
+        # with those of earlier images, least recently used first.
         self._encoded: dict[int, dict[int, bytes]] = {}
+        self._shelf: OrderedDict[tuple, dict[int, bytes]] = OrderedDict()
+        self._shelf_bytes = 0
+        # Pressed keys: when, and the ripple's colour.
+        self._ripples: dict[int, tuple[float, tuple[int, int, int]]] = {}
         self._sent: dict[int, bytes] = {}
         self._wake = threading.Event()
         self._stopped = threading.Event()
@@ -281,9 +211,7 @@ class Backdrop:
             if name == self._name:
                 return
             self._name = name
-            self._frames = self._load(name)
-            self._encoded.clear()
-            self._i = 0
+            self._start()
             animated = self._frames is not None and self._frames.count > 1
         if not animated:
             self._wake.clear()
@@ -292,6 +220,14 @@ class Backdrop:
         if self._thread is None:
             self._thread = threading.Thread(target=self._loop, name="backdrop", daemon=True)
             self._thread.start()
+
+    def _start(self) -> None:
+        """Begin the current background from its first frame. Needs the lock."""
+        name = weather_effect(self.weather) if self._name == WEATHER else self._name
+        self._frames = self._load(name)
+        self._encoded.clear()
+        self._ripples.clear()
+        self._i = 0
 
     @property
     def name(self) -> str:
@@ -302,10 +238,10 @@ class Backdrop:
         folder = self._config_dir / "backgrounds"
         files = sorted(p.name for p in folder.iterdir()
                        if p.suffix.lower() in IMAGE_SUFFIXES) if folder.is_dir() else []
-        return [*EFFECTS, *files, "none"]
+        return [*EFFECTS, WEATHER, *files, "none"]
 
     def knows(self, name: str) -> bool:
-        return (name == "none" or name in EFFECTS
+        return (name in ("none", WEATHER) or name in EFFECTS
                 or find_image(self._config_dir, name) is not None)
 
     def subscribe(self, cb: Callable[[], None]) -> Callable[[], None]:
@@ -325,10 +261,7 @@ class Backdrop:
         """Show `name` on every page for now; None goes back to the config."""
         self.override = name
         self.show(self._page_background)
-        for idx in range(self._deck.key_count):
-            with self._lock:
-                if idx in self._keys:
-                    self._draw(idx, self._keys[idx][0])
+        self._redraw()
         for cb in list(self._subs):
             cb()
 
@@ -347,12 +280,60 @@ class Backdrop:
             log.exception("background: could not load %r", name)
         return None
 
+    def draw_page(self, images: dict[int, Image.Image]) -> None:
+        """Draw every key of a new page; ones not in `images` are unused."""
+        with self._lock:
+            self._ripples.clear()
+            self._encoded.clear()
+            # All of them first, so nothing is painted to suit the old page.
+            self._keys = {i: (images.get(i), None) for i in range(self._deck.key_count)}
+        self._redraw()
+
     def set_key_image(self, idx: int, image: Image.Image | None) -> None:
         with self._lock:
-            self._draw(idx, image)
+            self._keys[idx] = (image, None)
+            self._encoded.pop(idx, None)
+            all_change = self._look_at_keys()
+            if not all_change:
+                self._draw(idx)
+        if all_change:
+            self._redraw()
 
-    def _draw(self, idx: int, image: Image.Image | None) -> None:
-        """Take a key's new image and write it. Needs the lock."""
+    def _redraw(self) -> None:
+        with self._lock:
+            self._look_at_keys()
+        for idx in range(self._deck.key_count):
+            with self._lock:
+                if idx in self._keys:
+                    self._draw(idx)
+
+    def _look_at_keys(self) -> bool:
+        """Pass on what the background needs to know about the keys. True if every
+        key has to be redrawn for it. Needs the lock."""
+        images = [self._keys.get(i, (None, None))[0] for i in range(self._deck.key_count)]
+        notes = [im.info for im in images if im is not None]
+        weather = next((n["weather"] for n in notes if "weather" in n), self.weather)
+        if weather != self.weather:
+            before, self.weather = weather_effect(self.weather), weather
+            if self._name == WEATHER and weather_effect(weather) != before:
+                self._start()
+                return True
+        if not isinstance(self._frames, _EffectFrames):
+            return False
+        if self._frames.follows == "music":
+            # With no music key on the page, act as if it plays.
+            music = next((n for n in notes if "playing" in n), {"playing": True})
+            if self._frames.look(Scene(palette=music.get("palette", ()), playing=music["playing"])):
+                self._encoded.clear()
+                return True
+        if self._frames.follows == "keys":
+            self._frames.look(Scene(keys=tuple(
+                None if im is None else icon_color(im) for im in images)))
+        return False
+
+    def _draw(self, idx: int) -> None:
+        """Write a key whose image or background changed. Needs the lock."""
+        image = self._keys[idx][0]
         mask = None if image is None else image.info.get("backdrop")
         if mask is not None and self._frames is not None:
             # Grow and blur the icon and text a little, so they sit in a
@@ -363,21 +344,52 @@ class Backdrop:
         self._encoded.pop(idx, None)
         self._sent.pop(idx, None)
         if self._frames is not None and (image is None or mask is not None):
+            self._encoded[idx] = self._from_shelf(idx)
             self._send(idx)
         else:
             self._deck.set_key_image(idx, image)
 
+    def _from_shelf(self, idx: int) -> dict[int, bytes]:
+        """The JPEGs made so far of a key as it looks now. Needs the lock."""
+        assert self._frames is not None
+        image, mask = self._keys[idx]
+        pixels = b"" if image is None or mask is None else image.tobytes() + mask.tobytes()
+        scene = getattr(self._frames, "scene", Scene())
+        looks = (self._frames.name, scene.palette, scene.playing,
+                 scene.keys[idx] if scene.keys else None,
+                 idx, hashlib.blake2b(pixels, digest_size=16).digest())
+        made = self._shelf.setdefault(looks, {})
+        self._shelf.move_to_end(looks)
+        return made
+
     def _send(self, idx: int) -> None:
         """Write one see-through key at the current frame. Needs the lock."""
-        cache = self._encoded.setdefault(idx, {})
-        native = cache.get(self._i)
-        if native is None:
-            native = cache[self._i] = self._deck.encode_key(self._compose(idx), JPEG_QUALITY)
+        ring = self._ring(idx)
+        if ring is not None:
+            native = self._deck.encode_key(self._compose(idx, ring), JPEG_QUALITY)
+        else:
+            made = self._encoded[idx]
+            native = made.get(self._i)
+            if native is None:
+                native = made[self._i] = self._deck.encode_key(self._compose(idx), JPEG_QUALITY)
+                self._shelf_bytes += len(native)
+                if self._shelf_bytes > CACHE_BYTES:
+                    self._clear_shelf()
         if native != self._sent.get(idx):
             self._sent[idx] = native
             self._deck.write_key(idx, native)
 
-    def _compose(self, idx: int) -> Image.Image:
+    def _clear_shelf(self) -> None:
+        """Throw out the longest unused JPEGs, but none that are showing."""
+        showing = {id(made) for made in self._encoded.values()}
+        for looks, made in list(self._shelf.items()):
+            if self._shelf_bytes <= CACHE_BYTES:
+                return
+            if id(made) not in showing:
+                del self._shelf[looks]
+                self._shelf_bytes -= sum(map(len, made.values()))
+
+    def _compose(self, idx: int, ring: Image.Image | None = None) -> Image.Image:
         assert self._frames is not None
         picture = self._frames.paint(self._i)
         w, h = self._deck.key_size
@@ -386,6 +398,8 @@ class Backdrop:
         x, y = col * (w + KEY_GAP), row * (h + KEY_GAP)
         window = picture.resize((w, h), Image.Resampling.BILINEAR,
                                 box=(x * sx, y * sy, (x + w) * sx, (y + h) * sy))
+        if ring is not None:
+            window = ImageChops.add(window, ring)
         image, mask = self._keys[idx]
         if image is None:
             return window
@@ -405,9 +419,63 @@ class Backdrop:
             with self._lock:
                 if self._frames is None or self._stopped.is_set():
                     return
-                image, mask = self._keys.get(idx, (None, None))
-                if idx in self._keys and (image is None or mask is not None):
+                if idx in self._encoded:
                     self._send(idx)
+
+    # ─── press ripple ─────────────────────────────────────────────────────
+
+    def ripple(self, idx: int) -> None:
+        """Send a small ring out from a pressed key, behind the icons around it."""
+        with self._lock:
+            if self._frames is None or idx not in self._keys:
+                return
+            image = self._keys[idx][0]
+            color = image is not None and "backdrop" in image.info and icon_color(image)
+            running = bool(self._ripples)
+            self._ripples[idx] = time.monotonic(), color or RIPPLE_COLOR
+        if not running:
+            threading.Thread(target=self._ripple_loop, name="ripple", daemon=True).start()
+
+    def _ripple_loop(self) -> None:
+        """Redraw the keys near a press until the last ring is gone."""
+        touched: set[int] = set()
+        while not self._stopped.is_set():
+            with self._lock:
+                now = time.monotonic()
+                self._ripples = {k: r for k, r in self._ripples.items()
+                                 if now - r[0] < RIPPLE_STEPS / RIPPLE_FPS}
+                over = not self._ripples
+                touched |= {k for pressed in self._ripples for k in self._around(pressed)}
+            for idx in touched:
+                with self._lock:
+                    if idx in self._encoded and not self._stopped.is_set():
+                        self._send(idx)
+            if over or self._stopped.wait(1 / RIPPLE_FPS):
+                return
+
+    def _around(self, idx: int) -> list[int]:
+        """A key and its neighbours."""
+        cols, (row, col) = self._deck.cols, divmod(idx, self._deck.cols)
+        return [r * cols + c
+                for r in range(max(0, row - 1), min(self._deck.rows, row + 2))
+                for c in range(max(0, col - 1), min(cols, col + 2))]
+
+    def _ring(self, idx: int) -> Image.Image | None:
+        """The rings crossing a key right now, or None. Needs the lock."""
+        out = None
+        for pressed, (since, color) in self._ripples.items():
+            step = int((time.monotonic() - since) * RIPPLE_FPS)
+            if step >= RIPPLE_STEPS or idx not in self._around(pressed):
+                continue
+            w, h = self._deck.key_size
+            (row, col), (row0, col0) = divmod(idx, self._deck.cols), divmod(pressed, self._deck.cols)
+            x, y = (col - col0 + 1) * (w + KEY_GAP) / 2, (row - row0 + 1) * (h + KEY_GAP) / 2
+            part = ripple(step).resize((w, h), Image.Resampling.BILINEAR,
+                                       box=(x, y, x + w / 2, y + h / 2))
+            ring = Image.merge("RGB", [
+                part.point([round(v * c / 255) for v in range(256)]) for c in color])
+            out = ring if out is None else ImageChops.add(out, ring)
+        return out
 
     def _loop(self) -> None:
         due = time.monotonic()
@@ -434,5 +502,7 @@ class Backdrop:
         """End the animation. Waits for a write in progress, so none come after."""
         self._stopped.set()
         self._wake.set()
+        with self._lock:
+            self._encoded.clear()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2)

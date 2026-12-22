@@ -41,3 +41,13 @@ def test_extra_keys_keep_their_slot_and_entries_skip_it(tmp_path):
     assert keys[(1, 0)]["target"] == "elsewhere"
     assert keys[(2, 0)]["label"] == "One"
     assert keys[(3, 0)]["label"] == "Two"
+
+
+def test_a_background_goes_to_the_page_and_not_the_keys(tmp_path):
+    ini = tmp_path / "pads.ini"
+    ini.write_text(INI)
+    page = tomllib.loads(build(ini, '# Add [[keys]] here\nbackground = "glow"\n' + EXTRA))
+    assert page["page"]["background"] == "glow"
+    assert [k["label"] for k in page["keys"]] == ["Back", "One", "Two", "Pinned"]
+    assert "background" not in page["keys"][-1]
+    assert "background" not in tomllib.loads(build(ini, "# nothing"))["page"]

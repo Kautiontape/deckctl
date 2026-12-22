@@ -136,8 +136,20 @@ writes, and nothing runs while the deck is dimmed or the effect is `none`.
 
 Set it with `[background]` in `deck.toml` (see `config/deck.toml.example`);
 `background = "<name>"` under a page's `[page]` overrides the effect there.
-To add an effect, write an `@effect` function in that file. To add a picture or
+To add an effect, write an `@effect` function in `deckctl/effects.py`. To add a picture or
 GIF, put it in `~/.config/deckctl/backgrounds/` and use its name.
+
+Three backgrounds follow what the page shows. Widgets leave notes in `image.info`
+and `Backdrop._look_at_keys` reads them:
+
+| Background  | Follows                                                                  |
+| ----------- | ------------------------------------------------------------------------ |
+| `weather`   | the `weather` key: `sunny`, `clouds`, `rain`, `storm`, `snow` or `stars` |
+| `equalizer` | the `mpris` key: the cover's colours, and at rest while paused           |
+| `glow`      | every key: each one glows in its own icon's colour                       |
+
+`weather` keeps the last reading on pages without a weather key. A press sends a
+small ripple out behind the icons around it, unless the background is `none`.
 
 The `background` widget switches it on the deck: tap for the next one, hold for
 the configured one. `deckctl background [<name>|next|reset]` does the same from a

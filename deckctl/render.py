@@ -26,6 +26,8 @@ def overlay_progress_arc(
     """
     progress = max(0.0, min(1.0, progress))
     out = base.copy().convert("RGB")
+    # So the ring doesn't count as part of the icon; see `icon_color`.
+    out.info["icon"] = base
     if progress <= 0:
         return out
     overlay = Image.new("RGBA", out.size, (0, 0, 0, 0))
@@ -49,6 +51,31 @@ def let_backdrop_through(
     r, g, b = image.split()
     bright = ImageChops.lighter(ImageChops.lighter(r, g), b)
     image.info["backdrop"] = bright if cover is None else ImageChops.lighter(bright, cover)
+
+
+def icon_color(image: "Image.Image") -> tuple[int, int, int] | tuple[()]:
+    """The main colour of a key's icon at full brightness, or () if it has none."""
+    image = image.info.get("icon", image)
+    if "icon_color" not in image.info:
+        image.info["icon_color"] = _icon_color(image)
+    return image.info["icon_color"]
+
+
+def _icon_color(image: "Image.Image") -> tuple[int, int, int] | tuple[()]:
+    total, weights = [0.0, 0.0, 0.0], 0.0
+    small = image.convert("RGB").resize((24, 24), Image.Resampling.BOX)
+    for count, color in small.getcolors(24 * 24):  # type: ignore[union-attr]
+        high, low = max(color), min(color)
+        # Skips text, white icons and dark edges.
+        if high < 40 or (high - low) / high < 0.35:
+            continue
+        weight = count * ((high - low) / 255) ** 2
+        weights += weight
+        total = [t + weight * c for t, c in zip(total, color)]
+    if weights < 2:
+        return ()
+    top = max(total)
+    return tuple(round(255 * t / top) for t in total)  # type: ignore[return-value]
 
 
 @lru_cache(maxsize=8)

@@ -14,7 +14,7 @@ class BackgroundConfig:
     effect: str = "none"
     brightness: float = 0.45
     fps: float | None = None  # None: whatever suits the effect
-    loop_seconds: float = 20.0
+    loop_seconds: float | None = None  # None: whatever suits the effect
     colors: list[str] = field(default_factory=list)
 
 
@@ -60,7 +60,7 @@ def _load_background(data: dict) -> BackgroundConfig:
         effect=data.get("effect", default.effect),
         brightness=max(0.0, min(1.0, float(data.get("brightness", default.brightness)))),
         fps=max(0.5, min(30.0, float(data["fps"]))) if "fps" in data else None,
-        loop_seconds=max(1.0, float(data.get("loop_seconds", default.loop_seconds))),
+        loop_seconds=max(1.0, float(data["loop_seconds"])) if "loop_seconds" in data else None,
         colors=list(data.get("colors", [])),
     )
 

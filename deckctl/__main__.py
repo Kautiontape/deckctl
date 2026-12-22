@@ -320,14 +320,15 @@ class Daemon:
         deps.producers = producers  # type: ignore[assignment]
 
         # A background picked on the deck outlives a USB reconnect.
-        override = None
+        override = weather = None
         if self.backdrop is not None:
             self.backdrop.stop()
-            override = self.backdrop.override
+            override, weather = self.backdrop.override, self.backdrop.weather
         backdrop = self.backdrop = Backdrop(
             self.deck, self.cfg.background, self.config_dir,
             paused=lambda: self._dimmed,
             override=override,
+            weather=weather,
         )
         deps.backdrop = backdrop
         push = backdrop.set_key_image
@@ -357,9 +358,7 @@ class Daemon:
         assert self.backdrop is not None
         # Every key gets drawn, used or not, so stale keys from a deeper page
         # don't linger.
-        images = self.active.render()
-        for i in range(self.deck.key_count):
-            self.backdrop.set_key_image(i, images.get(i))  # type: ignore[arg-type]
+        self.backdrop.draw_page(self.active.render())
         self._page_drawn_at = time.monotonic()
 
     def _on_key(self, idx: int, pressed: bool) -> None:
@@ -381,6 +380,8 @@ class Daemon:
             if since_draw < PAGE_SETTLE_SECONDS:
                 log.info("dropped key %d, %d ms after page draw", idx, since_draw * 1000)
                 return
+            if self.backdrop is not None:
+                self.backdrop.ripple(idx)
             self.active.handle_press(idx)
         else:
             ctx = ActionContext(page_stack=self.page_stack, secrets=self.secrets)

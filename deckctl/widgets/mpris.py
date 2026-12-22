@@ -13,6 +13,25 @@ from . import WidgetDeps, register
 log = logging.getLogger(__name__)
 
 
+def art_palette(art: Image.Image) -> tuple[tuple[int, int, int], ...]:
+    """Up to three clearly different main colours of a cover, brightened to glow."""
+    small = art.convert("RGB").resize((64, 64)).quantize(12).convert("RGB")
+
+    def score(entry) -> float:
+        count, color = entry
+        # Colour counts for more than area, or most covers would come out grey.
+        return count ** 0.5 * ((max(color) - min(color)) / 255 + 0.02)
+
+    picked: list[tuple[int, int, int]] = []
+    for _, color in sorted(small.getcolors(64 * 64), key=score, reverse=True):
+        if all(sum(abs(a - b) for a, b in zip(color, other)) > 70 for other in picked):
+            picked.append(color)
+    return tuple(
+        tuple(round(c * 230 / max(1, *color)) for c in color)  # type: ignore[misc]
+        for color in picked[:3]
+    )
+
+
 @register("mpris")
 class MprisWidget:
     """Renders the currently-playing track for one MPRIS player.
@@ -40,10 +59,16 @@ class MprisWidget:
     # ─── render ───────────────────────────────────────────────────────────
 
     def render(self) -> Image.Image:
+        state = self._deps.mpris.state(self.player) if self._deps.mpris is not None else None
+        image = self._draw(state)
+        # For backgrounds that follow the music.
+        image.info["playing"] = state is not None and state.get("status") == "Playing"
+        return image
+
+    def _draw(self, state: dict | None) -> Image.Image:
         w, h = self._deps.key_size
         if self._deps.mpris is None:
             return self._fallback("(no D-Bus)")
-        state = self._deps.mpris.state(self.player)
         if state is None:
             return self._fallback(self.player)
 
@@ -62,6 +87,7 @@ class MprisWidget:
         # Fit art square to key.
         scaled = art.resize((w, h), Image.Resampling.LANCZOS)
         canvas.paste(scaled.convert("RGB"), (0, 0))
+        canvas.info["palette"] = art_palette(canvas)
 
         # Optional overlay: title/artist + play-state badge.
         if self.size_mode != "large":
