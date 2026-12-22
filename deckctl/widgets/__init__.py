@@ -10,6 +10,7 @@ from PIL.Image import Image
 from ..config import KeyDef
 
 if TYPE_CHECKING:
+    from ..backdrop import Backdrop
     from ..icons import IconResolver
     from ..pages import ActivePage
     from ..services.bluez import BluezService
@@ -41,6 +42,7 @@ class WidgetDeps:
     swaync: "SwayncService | None" = None
     inhibit: "IdleInhibitService | None" = None
     color_scheme: "ColorSchemeService | None" = None
+    backdrop: "Backdrop | None" = None
     # Dynamic-list producers, keyed by name (e.g. "audio_sink", "bluez").
     # ActivePage looks them up to expand `type = "dynamic"` keys.
     producers: "dict[str, Producer] | None" = None
@@ -85,6 +87,7 @@ def build(key: KeyDef, deps: WidgetDeps) -> Widget:
 # Import widget modules so their @register calls take effect.
 from . import audio_sink as _audio_sink  # noqa: E402, F401
 from . import audio_source as _audio_source  # noqa: E402, F401
+from . import background as _background  # noqa: E402, F401
 from . import bluez as _bluez  # noqa: E402, F401
 from . import color_scheme as _color_scheme  # noqa: E402, F401
 from . import command as _command  # noqa: E402, F401

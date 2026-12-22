@@ -13,6 +13,14 @@ font = "DejaVu Sans"
 # idle_dim_seconds = 120
 # idle_dim_brightness = 15
 
+# Animated background behind keys that aren't lit. Off unless set.
+# [background]
+# effect = "stars"      # aurora | stars | embers | none | a file in backgrounds/
+# brightness = 0.45     # 0-1
+# fps = 15              # 0.5-30; unset, stars runs at 5 and the rest at 15
+# loop_seconds = 20
+# colors = ["#1fd6a0"]  # replaces the effect's own palette
+
 [paths]
 # Multiple sources, first match wins. Local icons override theme icons.
 # Papirus is split across size buckets; we list the most useful ones. The

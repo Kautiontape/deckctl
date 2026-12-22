@@ -6,11 +6,12 @@ handles the linear-index ↔ (col, row) translation our config uses.
 
 from __future__ import annotations
 
+import io
 import logging
 import threading
 from typing import Callable
 
-from PIL.Image import Image
+from PIL.Image import Image, Transpose
 from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
@@ -142,6 +143,31 @@ class DeckHandle:
             # PILHelper.to_native_key_format does pure-CPU work; do it outside
             # the lock to keep contention short.
             native = PILHelper.to_native_key_format(self._deck, image)
+            with self._io_lock:
+                self._deck.set_key_image(idx, native)
+        except TransportError as e:
+            self._note_io_error(e)
+
+    def encode_key(self, image: Image, quality: int) -> bytes:
+        """JPEG for `write_key`, turned the way this deck wants it.
+
+        PILHelper always saves at quality 100, which makes an animated frame
+        several times more USB traffic than it needs.
+        """
+        fmt = self._deck.key_image_format()
+        if fmt["rotation"]:
+            image = image.rotate(fmt["rotation"], expand=True)
+        if fmt["flip"][0]:
+            image = image.transpose(Transpose.FLIP_LEFT_RIGHT)
+        if fmt["flip"][1]:
+            image = image.transpose(Transpose.FLIP_TOP_BOTTOM)
+        out = io.BytesIO()
+        image.save(out, fmt["format"], quality=quality)
+        return out.getvalue()
+
+    def write_key(self, idx: int, native: bytes) -> None:
+        """Push bytes from `encode_key`. Handles errors like `set_key_image`."""
+        try:
             with self._io_lock:
                 self._deck.set_key_image(idx, native)
         except TransportError as e:

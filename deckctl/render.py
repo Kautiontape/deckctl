@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from .icons import IconResolver
 
@@ -36,6 +36,19 @@ def overlay_progress_arc(
     # north (top) and we grow clockwise.
     od.arc(bbox, start=-90, end=-90 + sweep, fill=color, width=width)
     return Image.alpha_composite(out.convert("RGBA"), overlay).convert("RGB")
+
+
+def let_backdrop_through(
+    image: "Image.Image", cover: "Image.Image | None" = None,
+) -> None:
+    """Mark a key drawn on plain black so the animated background shows in it.
+
+    `cover` is an "L" mask of what must stay solid; anything bright does too.
+    The mark rides along in `image.info`, which survives copies.
+    """
+    r, g, b = image.split()
+    bright = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    image.info["backdrop"] = bright if cover is None else ImageChops.lighter(bright, cover)
 
 
 @lru_cache(maxsize=8)
@@ -93,6 +106,7 @@ def render_key(
     """
     w, h = size
     canvas = Image.new("RGB", size, bg)
+    cover = Image.new("L", size)
 
     if icon:
         label_strip = LABEL_STRIP_HEIGHT if label else 0
@@ -108,7 +122,9 @@ def render_key(
             # within the whole key — gives consistent visible breathing
             # room between icon bottom and label top.
             y = (available_h - img.height) // 2
-            canvas.paste(img, (x, y), img if img.mode == "RGBA" else None)
+            alpha = img.getchannel("A") if img.mode == "RGBA" else None
+            canvas.paste(img, (x, y), alpha)
+            cover.paste(255, (x, y, x + img.width, y + img.height), alpha)
 
     if label:
         draw = ImageDraw.Draw(canvas)
@@ -119,4 +135,7 @@ def render_key(
         y = h - LABEL_STRIP_HEIGHT
         draw.text((x, y), label, font=font, fill=fg)
 
+    # A coloured background means the key is lit, so it stays solid.
+    if bg == (0, 0, 0):
+        let_backdrop_through(canvas, cover)
     return canvas

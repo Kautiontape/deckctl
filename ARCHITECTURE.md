@@ -126,6 +126,27 @@ A key's `on_press` / `on_long_press` accept these forms:
 
 Long press = ≥ 800 ms by default; configurable per-key with `long_press_ms`.
 
+## Animated background
+
+`deckctl/backdrop.py` sits between the pages and `DeckHandle`. It paints one
+looping picture across the whole deck and adds each key's part of it behind
+keys that `render_key` drew on black. Lit keys and album art stay solid. Each
+key's encoded frames are cached, so after the first loop a frame is only USB
+writes, and nothing runs while the deck is dimmed or the effect is `none`.
+
+Set it with `[background]` in `deck.toml` (see `config/deck.toml.example`);
+`background = "<name>"` under a page's `[page]` overrides the effect there.
+To add an effect, write an `@effect` function in that file. To add a picture or
+GIF, put it in `~/.config/deckctl/backgrounds/` and use its name.
+
+The `background` widget switches it on the deck: tap for the next one, hold for
+the configured one. `deckctl background [<name>|next|reset]` does the same from a
+terminal, over D-Bus (`services/control.py`). That choice covers every page and lasts until a reload or
+restart.
+
+A widget that draws its own black canvas instead of using `render_key` must
+call `let_backdrop_through(image)` to take part.
+
 ## Pages (proposed)
 
 ### Main

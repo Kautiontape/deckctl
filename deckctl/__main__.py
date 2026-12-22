@@ -11,10 +11,12 @@ import threading
 from pathlib import Path
 
 from .actions import ActionContext
+from .backdrop import Backdrop
 from .config import DeckConfig, PageDef, load_deck_config, load_pages, load_secrets
 from .deck import DeckHandle
 from .pages import ActivePage, PageStack, make_widget_deps
 from .services.bluez import BluezService
+from .services.control import ControlService, run_background_command
 from .services.ha import HAService
 from .services.idle_inhibit import IdleInhibitService
 from .services.marks import MarksService
@@ -51,6 +53,7 @@ class Daemon:
         self.secrets: dict[str, str] = {}
         self.page_stack: PageStack | None = None
         self.active: ActivePage | None = None
+        self.backdrop: Backdrop | None = None
         self.mpris: MprisService | None = None
         self.pipewire: PipewireService | None = None
         self.ha: HAService | None = None
@@ -62,6 +65,7 @@ class Daemon:
         self.swaync: SwayncService | None = None
         self.inhibit: IdleInhibitService | None = None
         self.color_scheme: ColorSchemeService | None = None
+        self.control: ControlService | None = None
         self._stop = threading.Event()
         self._reload_lock = threading.Lock()
         # Idle-dim state.
@@ -124,6 +128,10 @@ class Daemon:
                 "subsonic: no credentials in secrets.env and Feishin storage "
                 "didn't yield any either; star button will be inert",
             )
+        try:
+            self.control = ControlService(lambda: self.backdrop)
+        except Exception:
+            log.exception("control init failed; `deckctl background` won't work")
         try:
             self._open_deck()
         except Exception as e:
@@ -254,6 +262,8 @@ class Daemon:
     def reload(self) -> None:
         with self._reload_lock:
             log.info("reloading config")
+            if self.backdrop is not None:
+                self.backdrop.override = None
             try:
                 self._load_config()
                 if self.deck is not None:
@@ -269,6 +279,8 @@ class Daemon:
         if self.inhibit is not None:
             # Don't leak the systemd-inhibit subprocess on exit.
             self.inhibit.shutdown()
+        if self.backdrop is not None:
+            self.backdrop.stop()
         if self.deck is not None:
             self.deck.close()
 
@@ -306,9 +318,18 @@ class Daemon:
             producers["recents"] = RecentsProducer(self.recents)
         deps.producers = producers  # type: ignore[assignment]
 
-        def push(idx: int, image) -> None:
-            if self.deck is not None:
-                self.deck.set_key_image(idx, image)
+        # A background picked on the deck outlives a USB reconnect.
+        override = None
+        if self.backdrop is not None:
+            self.backdrop.stop()
+            override = self.backdrop.override
+        backdrop = self.backdrop = Backdrop(
+            self.deck, self.cfg.background, self.config_dir,
+            paused=lambda: self._dimmed,
+            override=override,
+        )
+        deps.backdrop = backdrop
+        push = backdrop.set_key_image
 
         def on_change(page: PageDef) -> None:
             assert self.deck is not None
@@ -317,6 +338,7 @@ class Daemon:
             # album art to its old key index even after we navigate away.
             if self.active is not None:
                 self.active.dispose()
+            backdrop.show(page.background)
             self.active = ActivePage(
                 page,
                 deck_cols=self.deck.cols,
@@ -331,11 +353,12 @@ class Daemon:
     def _draw_active(self) -> None:
         import time
         assert self.deck is not None and self.active is not None
-        # Blank everything first so stale keys from a deeper page don't linger.
+        assert self.backdrop is not None
+        # Every key gets drawn, used or not, so stale keys from a deeper page
+        # don't linger.
+        images = self.active.render()
         for i in range(self.deck.key_count):
-            self.deck.set_key_image(i, None)
-        for idx, image in self.active.render().items():
-            self.deck.set_key_image(idx, image)  # type: ignore[arg-type]
+            self.backdrop.set_key_image(i, images.get(i))  # type: ignore[arg-type]
         self._page_drawn_at = time.monotonic()
 
     def _on_key(self, idx: int, pressed: bool) -> None:
@@ -373,7 +396,18 @@ def main() -> int:
         help="config directory (default: ~/.config/deckctl)",
     )
     ap.add_argument("-v", "--verbose", action="store_true")
+    commands = ap.add_subparsers(dest="command", title="commands",
+                                 description="With no command, runs the daemon.")
+    background = commands.add_parser(
+        "background", help="change the animated background until the next reload or restart")
+    background.add_argument(
+        "name", nargs="?",
+        help="an effect, a file in backgrounds/, none, next, or reset (back to the "
+             "config); leave out to list them")
     args = ap.parse_args()
+
+    if args.command == "background":
+        return run_background_command(args.name)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

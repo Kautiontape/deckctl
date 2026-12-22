@@ -9,6 +9,16 @@ from pathlib import Path
 
 
 @dataclass
+class BackgroundConfig:
+    """`[background]` in deck.toml. See backdrop.py."""
+    effect: str = "none"
+    brightness: float = 0.45
+    fps: float | None = None  # None: whatever suits the effect
+    loop_seconds: float = 20.0
+    colors: list[str] = field(default_factory=list)
+
+
+@dataclass
 class DeckConfig:
     serial: str | None = None
     brightness: int = 75
@@ -21,6 +31,7 @@ class DeckConfig:
     icon_dirs: list[Path] = field(default_factory=list)
     secrets_path: Path | None = None
     config_dir: Path = field(default_factory=lambda: Path("~/.config/deckctl").expanduser())
+    background: BackgroundConfig = field(default_factory=BackgroundConfig)
 
 
 @dataclass
@@ -35,10 +46,23 @@ class PageDef:
     name: str
     back: str | None
     keys: list[KeyDef]
+    # Overrides `[background] effect` while this page is showing.
+    background: str | None = None
 
 
 def _expand(p: str) -> Path:
     return Path(os.path.expandvars(os.path.expanduser(p)))
+
+
+def _load_background(data: dict) -> BackgroundConfig:
+    default = BackgroundConfig()
+    return BackgroundConfig(
+        effect=data.get("effect", default.effect),
+        brightness=max(0.0, min(1.0, float(data.get("brightness", default.brightness)))),
+        fps=max(0.5, min(30.0, float(data["fps"]))) if "fps" in data else None,
+        loop_seconds=max(1.0, float(data.get("loop_seconds", default.loop_seconds))),
+        colors=list(data.get("colors", [])),
+    )
 
 
 def load_deck_config(path: Path) -> DeckConfig:
@@ -57,6 +81,7 @@ def load_deck_config(path: Path) -> DeckConfig:
         icon_dirs=[_expand(p) for p in paths.get("icons", [])],
         secrets_path=_expand(paths["secrets"]) if "secrets" in paths else None,
         config_dir=path.parent,
+        background=_load_background(data.get("background", {})),
     )
     return cfg
 
@@ -77,7 +102,7 @@ def load_page(path: Path) -> PageDef:
         type_ = raw.pop("type")
         keys.append(KeyDef(pos=pos, type=type_, settings=raw))
 
-    return PageDef(name=name, back=back, keys=keys)
+    return PageDef(name=name, back=back, keys=keys, background=page_meta.get("background"))
 
 
 def load_pages(pages_dir: Path) -> dict[str, PageDef]:

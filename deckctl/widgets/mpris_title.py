@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
-from ..render import _font
+from ..render import _font, let_backdrop_through
 from . import WidgetDeps, register
 
 
@@ -60,6 +60,7 @@ class MprisTitleWidget:
                 ((w - (bbox[2] - bbox[0])) // 2, (h - 14) // 2),
                 label, font=font, fill=(120, 120, 120),
             )
+            let_backdrop_through(canvas)
             return canvas
 
         # Title takes up the top portion; artist sits underneath.
@@ -84,6 +85,7 @@ class MprisTitleWidget:
             bbox = d.textbbox((0, 0), line, font=artist_font)
             d.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=artist_font, fill=(180, 180, 180))
             y += 11
+        let_backdrop_through(canvas)
         return canvas
 
     def on_press(self, ctx) -> None:
