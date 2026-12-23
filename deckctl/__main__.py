@@ -358,7 +358,7 @@ class Daemon:
         assert self.backdrop is not None
         # Every key gets drawn, used or not, so stale keys from a deeper page
         # don't linger.
-        self.backdrop.draw_page(self.active.render())
+        self.active.draw(self.backdrop.draw_page)
         self._page_drawn_at = time.monotonic()
 
     def _on_key(self, idx: int, pressed: bool) -> None:

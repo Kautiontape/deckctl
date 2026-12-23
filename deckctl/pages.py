@@ -91,7 +91,11 @@ class ActivePage:
         self.cols = deck_cols
         self.rows = deck_rows
         self.long_press_default_ms = long_press_default_ms
-        self._push = push
+        self._push_now = push
+        self._push = None if push is None else self._push_or_hold
+        # Images pushed while the page is being drawn, by key; None otherwise.
+        self._held: dict[int, object] | None = None
+        self._held_lock = threading.Lock()
         self._deps = deps
         # widgets keyed by linear key index
         self.widgets: dict[int, Widget] = {}
@@ -190,6 +194,32 @@ class ActivePage:
             except Exception:
                 log.exception("widget dispose at idx %d raised", idx)
         self.widgets.clear()
+        with self._held_lock:
+            self._held = None
+
+    def _push_or_hold(self, idx: int, image) -> None:
+        with self._held_lock:
+            if self._held is not None:
+                self._held[idx] = image
+                return
+        self._push_now(idx, image)
+
+    def draw(self, draw_page: Callable[[dict[int, "object"]], None]) -> None:
+        """Render every key and hand them all to `draw_page`.
+
+        Rendering takes a while, and a key can change after its turn (the
+        weather arrives, a device leaves). Drawn right away, that image would be
+        overwritten by the older one from here, so it waits until after.
+        """
+        with self._held_lock:
+            self._held = {}
+        try:
+            draw_page(self.render())
+        finally:
+            with self._held_lock:
+                held, self._held = self._held, None
+        for idx, image in (held or {}).items():
+            self._push_now(idx, image)
 
     def _invalidator_for(self, idx: int, widget: Widget) -> Callable[[], None]:
         push = self._push
