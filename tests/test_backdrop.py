@@ -435,6 +435,23 @@ def test_the_weather_key_notes_the_code_and_daylight(monkeypatch):
     assert widget.render().info["weather"] == (3, False)
 
 
+def test_the_music_key_is_see_through_without_a_cover():
+    class Mpris:
+        now = None  # the player is closed
+
+        def subscribe(self, player, cb):
+            return lambda: None
+
+        def state(self, player):
+            return self.now
+
+    deps = WidgetDeps(icons=IconResolver([]), key_size=SIZE, font="DejaVu Sans", mpris=Mpris())
+    widget = MprisWidget({}, deps)
+    assert "backdrop" in widget.render().info
+    Mpris.now = {"status": "Playing", "title": "Song", "art_url": None}
+    assert "backdrop" in widget.render().info
+
+
 # ─── press ripple ─────────────────────────────────────────────────────────
 
 

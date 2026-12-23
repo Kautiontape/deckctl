@@ -126,7 +126,6 @@ class MprisWidget:
             icon="music",
             label=label,
             font_family=self._deps.font,
-            bg=(20, 20, 20),
             fg=(180, 180, 180),
         )
 
