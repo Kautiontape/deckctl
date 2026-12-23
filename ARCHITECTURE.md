@@ -142,13 +142,14 @@ GIF, put it in `~/.config/deckctl/backgrounds/` and use its name.
 Three backgrounds follow what the page shows. Widgets leave notes in `image.info`
 and `Backdrop._look_at_keys` reads them:
 
-| Background  | Follows                                                                  |
-| ----------- | ------------------------------------------------------------------------ |
-| `weather`   | the `weather` key: `sunny`, `clouds`, `rain`, `storm`, `snow` or `stars` |
-| `equalizer` | the `mpris` key: the cover's colours, and at rest while paused           |
-| `glow`      | every key: each one glows in its own icon's colour                       |
+| Background  | Follows                                                                          |
+| ----------- | -------------------------------------------------------------------------------- |
+| `weather`   | the `weather` key: `sunny`, `moon` (clear night), `clouds`, `rain`, `storm`, `snow` |
+| `equalizer` | the `mpris` key: the cover's colours, and at rest while paused                   |
+| `glow`      | every key: each one glows in its own icon's colour                               |
 
-`weather` keeps the last reading on pages without a weather key. A press sends a
+`weather` shows `stars` until the first reading, and keeps the last one on pages
+without a weather key. A press sends a
 small ripple out behind the icons around it, unless the background is `none`.
 
 The `background` widget switches it on the deck: tap for the next one, hold for

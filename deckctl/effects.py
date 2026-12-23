@@ -574,6 +574,49 @@ def _sunny(p: Painter, t: float) -> None:
     p.glow(cx, cy, 0.42 + 0.03 * _wave(t, 3), color=p.color(0), strength=0.55)
 
 
+@effect("moon", ["#dfe8ff", "#8fa8ff", "#5a4fc0", "#ffe9c4"], loop=24, scale=2)
+def _moon(p: Painter, t: float) -> None:
+    """Moonlight from the weather key's corner: a halo that slowly breathes, thin
+    cloud lit up as it passes, stars further out and one shooting star a loop."""
+    size = p.image.size
+    cx, cy = 36 / 504, 30 / 288
+    p.glow(0.25, 0.1, 1.7, 1.2, (30, 44, 120), 0.8)
+    p.glow(1.0, 1.0, 1.3, 0.9, p.color(2), 0.4)
+    rng = random.Random(21)
+    for i in range(60):
+        x, y, star = rng.random(), rng.random(), rng.uniform(0.018, 0.042)
+        twinkle = _wave(t, rng.randint(2, 6), rng.random())
+        # The moon outshines the ones near it.
+        away = _ease((math.hypot(x - cx, (y - cy) * 288 / 504) - 0.2) / 0.35)
+        p.glow(x, y, star, color=p.color(3 if i % 5 == 0 else 0),
+               strength=away * (0.95 + 0.5 * twinkle))
+    # The ring ice crystals make around a real moon, and a fainter one outside it.
+    far = _distance_map(size, cx, cy)
+    breath = _wave(t, 2)
+    for radius, width, color, strength in ((0.27, 0.05, 0, 0.42), (0.5, 0.09, 1, 0.2)):
+        at = radius + 0.012 * breath
+        ring = [round(255 * math.exp(-((v / 255 - at) / width) ** 2)) for v in range(256)]
+        p.light(far.point(ring), p.color(color), strength * (1 + 0.2 * breath))
+    p.glow(cx, cy, 0.7, color=p.color(1), strength=0.34 + 0.04 * breath)
+    p.glow(cx, cy, 0.3, color=p.color(0), strength=0.4)
+    for i in range(4):
+        x = ((t + i / 4 + rng.uniform(-0.05, 0.05)) % 1.0) * 1.9 - 0.45
+        y = 0.16 + 0.24 * i
+        for _ in range(5):
+            wx = x + rng.uniform(-0.16, 0.16)
+            lit = max(0.0, 1 - math.hypot(wx - cx, (y - cy) * 288 / 504) / 0.7)
+            p.glow(wx, y + rng.uniform(-0.03, 0.03), rng.uniform(0.25, 0.45),
+                   rng.uniform(0.05, 0.1), p.color(1), 0.07 + 0.17 * lit)
+    since = (t - 0.55) * 24
+    if 0 <= since < 1.1:
+        for k in range(26):
+            # The tail follows the head and thins out behind it.
+            along = since / 1.1 - k * 0.011
+            if along > 0:
+                p.glow(0.98 - 0.6 * along, 0.08 + 0.72 * along, 0.035 - 0.0009 * k,
+                       color=p.color(0), strength=1.7 * (1 - k / 26) * (1 - _ease((since - 0.7) / 0.4)))
+
+
 @effect("clouds", ["#8fa3c4", "#5f7196"], loop=30)
 def _clouds(p: Painter, t: float) -> None:
     """Banks of cloud drifting by at different heights."""

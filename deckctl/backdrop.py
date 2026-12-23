@@ -69,7 +69,7 @@ def weather_effect(weather: tuple[int, bool] | None) -> str:
         return "stars"
     code, is_day = weather
     if code <= 1:
-        return "sunny" if is_day else "stars"
+        return "sunny" if is_day else "moon"
     if code >= 95:
         return "storm"
     if 71 <= code <= 77 or code in (85, 86):
@@ -223,7 +223,10 @@ class Backdrop:
 
     def _start(self) -> None:
         """Begin the current background from its first frame. Needs the lock."""
-        name = weather_effect(self.weather) if self._name == WEATHER else self._name
+        name = self._name
+        if name == WEATHER:
+            name = weather_effect(self.weather)
+            log.info("background: weather %s shows %s", self.weather or "not loaded yet", name)
         self._frames = self._load(name)
         self._encoded.clear()
         self._ripples.clear()

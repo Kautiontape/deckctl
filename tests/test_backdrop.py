@@ -399,7 +399,7 @@ def test_the_hold_ring_does_not_change_an_icons_colour():
 
 
 @pytest.mark.parametrize("weather, effect", [
-    ((0, True), "sunny"), ((1, False), "stars"), ((3, True), "clouds"), ((45, False), "clouds"),
+    ((0, True), "sunny"), ((1, False), "moon"), ((3, True), "clouds"), ((45, False), "clouds"),
     ((55, True), "rain"), ((67, True), "rain"), ((73, True), "snow"), ((81, False), "rain"),
     ((86, True), "snow"), ((96, True), "storm"), (None, "stars"),
 ])

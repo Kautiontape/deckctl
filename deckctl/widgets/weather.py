@@ -80,10 +80,13 @@ class WeatherWidget:
                 bg=(20, 20, 20), fg=(180, 180, 180),
             )
         temp, code, is_day = self._state
+        icon = _WMO_ICON.get(code, "cloud")
+        if icon == "sun" and not is_day:
+            icon = "moon"
         image = render_key(
             size=self._deps.key_size,
             icons=self._deps.icons,  # type: ignore[arg-type]
-            icon=_WMO_ICON.get(code, "cloud"),
+            icon=icon,
             label=f"{round(temp)}°{self.unit}",
             font_family=self._deps.font,
         )
